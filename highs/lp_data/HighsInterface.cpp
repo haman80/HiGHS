@@ -1892,8 +1892,13 @@ HighsStatus Highs::getIisInterfaceReturn(
     // Check that the HighsIis LP has the property of being infeasible
     // and, if a true IIS is claimed, optimal/unbounded if any bound
     // is relaxed
-    bool lp_ok = this->iis_.lpOk(opts);
-    if (!lp_ok) {
+    // If interrupted, then no more LPs are solved
+    bool interrupted = this->iis_.status_ == kIisModelStatusInterrupt;
+    bool lp_ok =
+        interrupted || this->iis_.lpOk(opts, this->callback_, interrupted);
+    if (interrupted) {
+      this->iis_.status_ = kIisModelStatusInterrupt;
+    } else if (!lp_ok) {
       // If we fail to prove infeasibility mark candidate set as invalid and
       // return with a warning
       this->iis_.valid_ = false;
@@ -1921,7 +1926,8 @@ HighsStatus Highs::getIisInterfaceReturn(
 
   // Report final results
   this->iis_.reportFinal(original_options);
-  return return_status;
+  return this->iis_.status_ == kIisModelStatusInterrupt ? HighsStatus::kWarning
+                                                        : return_status;
 }
 
 HighsStatus Highs::getIisInterface() {
@@ -2025,6 +2031,14 @@ HighsStatus Highs::getIisInterface() {
     this->iis_.strategy_ = options_.iis_strategy;
     return this->getIisInterfaceReturn(HighsStatus::kError, original_options,
                                        original_callback_active);
+  } else if (this->model_status_ == HighsModelStatus::kInterrupt) {
+    // Interrupted by user
+    highsLogUser(options_.log_options, HighsLogType::kError,
+                 "Interrupted by user prior to establishing infeasibility\n");
+    this->iis_.status_ = kIisModelStatusInterrupt;
+    this->iis_.strategy_ = options_.iis_strategy;
+    return this->getIisInterfaceReturn(HighsStatus::kError, original_options,
+                                       original_callback_active);
   } else if (this->model_status_ != HighsModelStatus::kInfeasible) {
     // kModelEmpty, kModelError, kSolveError, kMemoryLimit, kUnknown model
     // status
@@ -2106,6 +2120,26 @@ HighsStatus Highs::getIisInterface() {
   if (!(kIisStrategyIrreducible & this->options_.iis_strategy))
     return this->getIisInterfaceReturn(return_status, original_options,
                                        original_callback_active);
+  if (this->iis_.status_ == kIisModelStatusTimeLimit ||
+      this->iis_.status_ == kIisModelStatusInterrupt) {
+    // Stopped in the elasticity filter, but the model is known to be
+    // infeasible, so return all columns and all rows that aren't free
+    model_.lp_.a_matrix_.ensureColwise();
+    for (HighsInt iCol = 0; iCol < lp.num_col_; iCol++)
+      this->iis_.addCol(
+          iCol, this->iis_.determineBoundStatus(lp.col_lower_[iCol],
+                                                lp.col_upper_[iCol], false));
+    for (HighsInt iRow = 0; iRow < lp.num_row_; iRow++) {
+      const HighsInt row_status = this->iis_.determineBoundStatus(
+          lp.row_lower_[iRow], lp.row_upper_[iRow], true);
+      if (row_status != kIisBoundStatusDropped)
+        this->iis_.addRow(iRow, row_status);
+    }
+    this->iis_.valid_ = true;
+    this->iis_.strategy_ = options_.iis_strategy;
+    return this->getIisInterfaceReturn(HighsStatus::kWarning, original_options,
+                                       original_callback_active);
+  }
   // If neither ray and lp options were requested or if they fail to produce a
   // valid IS, make one consisting of all constraints
   if (!this->iis_.valid_ || iis_.status_ != kIisModelStatusReducible) {
@@ -2569,6 +2603,8 @@ HighsStatus Highs::elasticityFilter(const double global_lower_penalty,
         highsLogUser(
             options_.log_options, HighsLogType::kError,
             "Elasticity filter failed because time limit was reached\n");
+    } else if (this->model_status_ == HighsModelStatus::kInterrupt) {
+      iis.status_ = kIisModelStatusInterrupt;
     } else {
       iis.status_ = kIisModelStatusUnknown;
       if (get_iis)
@@ -2675,6 +2711,8 @@ HighsStatus Highs::elasticityFilter(const double global_lower_penalty,
         highsLogUser(
             options_.log_options, HighsLogType::kError,
             "Elasticity filter failed because time limit was reached\n");
+      } else if (model_status == HighsModelStatus::kInterrupt) {
+        iis.status_ = kIisModelStatusInterrupt;
       } else {
         iis.status_ = kIisModelStatusUnknown;
 

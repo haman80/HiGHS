@@ -26,10 +26,11 @@ enum IisBoundStatus : int {
 
 enum IisModelStatus {
   kIisModelStatusFeasible = -1,
-  kIisModelStatusUnknown,     // 0
-  kIisModelStatusTimeLimit,   // 1
-  kIisModelStatusReducible,   // 2
-  kIisModelStatusIrreducible  // 3
+  kIisModelStatusUnknown,      // 0
+  kIisModelStatusTimeLimit,    // 1
+  kIisModelStatusReducible,    // 2
+  kIisModelStatusIrreducible,  // 3
+  kIisModelStatusInterrupt     // 4
 };
 
 struct HighsIisInfo {
@@ -120,7 +121,8 @@ class HighsIis {
 
   bool indexStatusOk(const HighsLp& lp) const;
   bool lpDataOk(const HighsLp& lp, const HighsOptions& options) const;
-  bool lpOk(const HighsOptions& options) const;
+  bool lpOk(const HighsOptions& options, const HighsCallback& callback,
+            bool& interrupted) const;
 
   // Data members
   bool valid_ = false;

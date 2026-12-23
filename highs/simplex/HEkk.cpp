@@ -1013,6 +1013,8 @@ HighsStatus HEkk::solve(const bool force_phase2) {
   dual_simplex_phase1_cleanup_level_ = 0;
 
   previous_iteration_cycling_detected = -kHighsIInf;
+  // The iteration count is reset for each run, so this must be too
+  info_.last_callback_iteration_count = -1;
 
   initialiseForSolve();
 

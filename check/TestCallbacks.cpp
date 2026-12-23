@@ -505,6 +505,38 @@ TEST_CASE("highs-callback-simplex-interrupt", "[highs_callback]") {
   highs.resetThreadScheduler(true);
 }
 
+TEST_CASE("highs-callback-simplex-interrupt-hot-start", "[highs_callback]") {
+  // The simplex interrupt callback must be called when an LP is re-solved in
+  // fewer iterations than were required previously
+  std::string filename =
+      std::string(HIGHS_DIR) + "/check/instances/adlittle.mps";
+  HighsInt num_call = 0;
+  HighsCallbackFunctionType countCallback =
+      [&](int callback_type, const std::string& message,
+          const HighsCallbackOutput* data_out, HighsCallbackInput* data_in,
+          void* user_callback_data) { num_call++; };
+  Highs highs;
+  highs.setOptionValue("output_flag", dev_run);
+  highs.setOptionValue("presolve", kHighsOffString);
+  highs.setOptionValue("simplex_callback_frequency", 1);
+  highs.setCallback(countCallback);
+  highs.startCallback(kCallbackSimplexInterrupt);
+  highs.readModel(filename);
+  REQUIRE(highs.run() == HighsStatus::kOk);
+  const HighsInt iteration_count = highs.getInfo().simplex_iteration_count;
+  REQUIRE(num_call > 0);
+  num_call = 0;
+  // Change a cost so that the optimal basis is lost
+  REQUIRE(highs.changeColCost(0, -1000) == HighsStatus::kOk);
+  REQUIRE(highs.run() == HighsStatus::kOk);
+  const HighsInt re_solve_iteration_count =
+      highs.getInfo().simplex_iteration_count;
+  REQUIRE(re_solve_iteration_count > 0);
+  REQUIRE(re_solve_iteration_count < iteration_count);
+  REQUIRE(num_call > 0);
+  highs.resetThreadScheduler(true);
+}
+
 TEST_CASE("highs-callback-ipm-interrupt", "[highs_callback]") {
   std::string filename =
       std::string(HIGHS_DIR) + "/check/instances/adlittle.mps";
