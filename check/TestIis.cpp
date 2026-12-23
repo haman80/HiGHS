@@ -725,6 +725,72 @@ TEST_CASE("lp-get-iis-just-inconsistent-bounds", "[iis]") {
   }
 }
 
+TEST_CASE("lp-get-iis-interrupt", "[iis]") {
+  // Interrupt once at every opportunity when computing an IIS, and check that
+  // no more LPs are solved
+  const std::string model_file =
+      std::string(HIGHS_DIR) + "/check/instances/galenet.mps";
+  HighsInt num_call = 0;
+  HighsInt interrupt_call = -1;
+  HighsCallbackFunctionType interruptCallback =
+      [&](int callback_type, const std::string& message,
+          const HighsCallbackOutput* data_out, HighsCallbackInput* data_in,
+          void* user_callback_data) {
+        data_in->user_interrupt = num_call++ == interrupt_call;
+      };
+  Highs h;
+  h.setOptionValue("output_flag", dev_run);
+  h.setOptionValue("iis_strategy",
+                   kIisStrategyFromLp + kIisStrategyIrreducible);
+  h.setOptionValue("simplex_callback_frequency", 1);
+  h.setCallback(interruptCallback);
+  h.startCallback(kCallbackSimplexInterrupt);
+  REQUIRE(h.readModel(model_file) == HighsStatus::kOk);
+  HighsIis iis;
+  REQUIRE(h.getIis(iis) == HighsStatus::kOk);
+  const HighsInt max_call = num_call;
+  // Interrupts must be possible in the deletion filter
+  REQUIRE(max_call > 10);
+  for (interrupt_call = 0; interrupt_call < max_call; interrupt_call++) {
+    num_call = 0;
+    REQUIRE(h.readModel(model_file) == HighsStatus::kOk);
+    REQUIRE(h.getIis(iis) == HighsStatus::kWarning);
+    REQUIRE(num_call == interrupt_call + 1);
+    REQUIRE(iis.valid_);
+    REQUIRE(iis.status_ == kIisModelStatusInterrupt);
+    // Check that the subset is infeasible
+    Highs h1;
+    h1.setOptionValue("output_flag", dev_run);
+    h1.passModel(iis.model_);
+    h1.run();
+    REQUIRE(h1.getModelStatus() == HighsModelStatus::kInfeasible);
+  }
+  h.resetThreadScheduler(true);
+}
+
+TEST_CASE("lp-get-iis-time-limit-free-row", "[iis]") {
+  // When the time limit is reached in the elasticity filter, the infeasible
+  // subset is the whole model, except for free rows
+  Highs h;
+  h.setOptionValue("output_flag", dev_run);
+  REQUIRE(h.readModel(std::string(HIGHS_DIR) +
+                      "/check/instances/galenet.mps") == HighsStatus::kOk);
+  const HighsInt num_row = h.getNumRow();
+  const HighsInt index = 0;
+  const double value = 1;
+  h.addRow(-kHighsInf, kHighsInf, 1, &index, &value);
+  h.run();
+  h.setOptionValue("iis_strategy",
+                   kIisStrategyFromLp + kIisStrategyIrreducible);
+  h.setOptionValue("iis_time_limit", 0.0);
+  HighsIis iis;
+  REQUIRE(h.getIis(iis) == HighsStatus::kWarning);
+  REQUIRE(iis.valid_);
+  REQUIRE(iis.status_ == kIisModelStatusTimeLimit);
+  REQUIRE(HighsInt(iis.row_index_.size()) == num_row);
+  h.resetThreadScheduler(true);
+}
+
 TEST_CASE("lp-feasibility-relaxation", "[iis]") {
   // Using infeasible MIP from AMPL documentation
   //

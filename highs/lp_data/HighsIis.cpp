@@ -56,6 +56,7 @@ std::string HighsIis::iisModelStatusToString(HighsInt model_status) const {
   if (model_status == kIisModelStatusTimeLimit) return "Time limit reached";
   if (model_status == kIisModelStatusReducible) return "Reducible";
   if (model_status == kIisModelStatusIrreducible) return "Irreducible";
+  if (model_status == kIisModelStatusInterrupt) return "Interrupted by user";
   return "*****";
 }
 
@@ -764,6 +765,8 @@ HighsStatus HighsIis::compute(const HighsLp& lp, const HighsOptions& options,
     this->strategy_ = options.iis_strategy;
     if (highs.getModelStatus() == HighsModelStatus::kTimeLimit) {
       this->status_ = IisModelStatus::kIisModelStatusTimeLimit;
+    } else if (highs.getModelStatus() == HighsModelStatus::kInterrupt) {
+      this->status_ = IisModelStatus::kIisModelStatusInterrupt;
     } else {
       this->status_ = IisModelStatus::kIisModelStatusReducible;
     }
@@ -807,7 +810,8 @@ HighsStatus HighsIis::compute(const HighsLp& lp, const HighsOptions& options,
       double upper = row_deletion ? lp.row_upper_[iX] : lp.col_upper_[iX];
       // Record whether the upper bound has been dropped due to the lower
       // bound being kept
-      if (lower > -kHighsInf && iis_status != kIisModelStatusTimeLimit) {
+      if (lower > -kHighsInf && iis_status != kIisModelStatusTimeLimit &&
+          iis_status != kIisModelStatusInterrupt) {
         // Drop the lower bound temporarily
         bool drop_lower = true;
         run_status = row_deletion
@@ -819,7 +823,8 @@ HighsStatus HighsIis::compute(const HighsLp& lp, const HighsOptions& options,
         this->processBoundRelaxation(highs, row_deletion, true, iX, lower,
                                      upper, iis_status, search_return_status);
       }
-      if (upper < kHighsInf && iis_status != kIisModelStatusTimeLimit) {
+      if (upper < kHighsInf && iis_status != kIisModelStatusTimeLimit &&
+          iis_status != kIisModelStatusInterrupt) {
         // Drop the upper bound temporarily
         run_status = row_deletion ? highs.changeRowBounds(iX, lower, kHighsInf)
                                   : highs.changeColBounds(iX, lower, kHighsInf);
@@ -959,13 +964,16 @@ void HighsIis::processBoundRelaxation(Highs& highs, const bool row_deletion,
     } else {
       upper = kHighsInf;
     }
-  } else if (model_status == HighsModelStatus::kTimeLimit) {
-    // Time limit reached, so restore the bound and set iis status to
-    // kIisModelStatusTimeLimit
+  } else if (model_status == HighsModelStatus::kTimeLimit ||
+             model_status == HighsModelStatus::kInterrupt) {
+    // Time limit reached or interrupted, so restore the bound and set iis
+    // status to kIisModelStatusTimeLimit or kIisModelStatusInterrupt
     run_status = row_deletion ? highs.changeRowBounds(iX, lower, upper)
                               : highs.changeColBounds(iX, lower, upper);
     assert(run_status == HighsStatus::kOk);
-    iis_status = kIisModelStatusTimeLimit;
+    iis_status = model_status == HighsModelStatus::kTimeLimit
+                     ? kIisModelStatusTimeLimit
+                     : kIisModelStatusInterrupt;
     search_return_status = HighsStatus::kWarning;
   } else {
     // Unknown failure, so restore the bound and set iis status to
@@ -1196,9 +1204,11 @@ bool HighsIis::lpDataOk(const HighsLp& lp, const HighsOptions& options) const {
   return lpDataOkReturn(true);
 }
 
-bool HighsIis::lpOk(const HighsOptions& options) const {
+bool HighsIis::lpOk(const HighsOptions& options, const HighsCallback& callback,
+                    bool& interrupted) const {
   // Check that the IIS LP is OK (infeasible and optimal if
   // any bound is relaxed)
+  interrupted = false;
   if (!this->valid_) return lpOkReturn(true);
   HighsInt num_iis_col = this->col_index_.size();
   HighsInt num_iis_row = this->row_index_.size();
@@ -1213,9 +1223,15 @@ bool HighsIis::lpOk(const HighsOptions& options) const {
   Highs h;
   h.passOptions(options);
   h.setOptionValue("output_flag", false);
+  if (callback.active[kCallbackSimplexInterrupt]) {
+    h.setCallback(callback.user_callback, callback.user_callback_data);
+    h.startCallback(kCallbackSimplexInterrupt);
+  }
   h.passModel(iis_lp);
   h.writeModel("");
   HighsStatus status = h.optimizeModel();
+  interrupted = h.getModelStatus() == HighsModelStatus::kInterrupt;
+  if (interrupted) return lpOkReturn(false);
   if (status != HighsStatus::kOk ||
       h.getModelStatus() != HighsModelStatus::kInfeasible) {
     highsLogUser(log_options, HighsLogType::kWarning,
@@ -1226,6 +1242,7 @@ bool HighsIis::lpOk(const HighsOptions& options) const {
   auto optimal = [&]() -> bool {
     if (options.log_dev_level > 0) h.writeModel("");
     h.optimizeModel();
+    interrupted = h.getModelStatus() == HighsModelStatus::kInterrupt;
     return h.getModelStatus() == HighsModelStatus::kOptimal;
   };
   for (HighsInt iisCol = 0; iisCol < num_iis_col; iisCol++) {
@@ -1233,6 +1250,7 @@ bool HighsIis::lpOk(const HighsOptions& options) const {
     if (this->col_bound_[iisCol] == kIisBoundStatusLower) {
       h.changeColBounds(iisCol, -kHighsInf, iis_lp.col_upper_[iisCol]);
       if (!optimal()) {
+        if (interrupted) return lpOkReturn(false);
         highsLogUser(log_options, HighsLogType::kWarning,
                      "HighsIis: IIS column %d (LP column %d): relaxing lower "
                      "bound of %g yield IIS LP with status %s\n",
@@ -1246,6 +1264,7 @@ bool HighsIis::lpOk(const HighsOptions& options) const {
     if (this->col_bound_[iisCol] == kIisBoundStatusUpper) {
       h.changeColBounds(iisCol, iis_lp.col_lower_[iisCol], kHighsInf);
       if (!optimal()) {
+        if (interrupted) return lpOkReturn(false);
         highsLogUser(log_options, HighsLogType::kWarning,
                      "HighsIis: IIS column %d (LP column %d): relaxing upper "
                      "bound of %g yield IIS LP with status %s\n",
@@ -1262,6 +1281,7 @@ bool HighsIis::lpOk(const HighsOptions& options) const {
     if (this->row_bound_[iisRow] == kIisBoundStatusLower) {
       h.changeRowBounds(iisRow, -kHighsInf, iis_lp.row_upper_[iisRow]);
       if (!optimal()) {
+        if (interrupted) return lpOkReturn(false);
         highsLogUser(log_options, HighsLogType::kError,
                      "HighsIis: IIS row %d (LP row %d): relaxing lower bound "
                      "of %g yield IIS LP with status %s\n",
@@ -1275,6 +1295,7 @@ bool HighsIis::lpOk(const HighsOptions& options) const {
     if (this->row_bound_[iisRow] == kIisBoundStatusUpper) {
       h.changeRowBounds(iisRow, iis_lp.row_lower_[iisRow], kHighsInf);
       if (!optimal()) {
+        if (interrupted) return lpOkReturn(false);
         highsLogUser(log_options, HighsLogType::kError,
                      "HighsIis: IIS row %d (LP row %d): relaxing upper "
                      "bound of %g yield IIS LP with status %s\n",
