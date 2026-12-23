@@ -162,7 +162,7 @@ bool HighsIis::trivial(const HighsLp& lp, const HighsOptions& options) {
       // Loop over columns first
       for (HighsInt iCol = 0; iCol < lp.num_col_; iCol++) {
         if (lp.col_lower_[iCol] - lp.col_upper_[iCol] >
-            2 * options.primal_feasibility_tolerance) {
+            options.primal_feasibility_tolerance) {
           this->addCol(iCol, kIisBoundStatusBoxed);
           break;
         }
@@ -172,7 +172,7 @@ bool HighsIis::trivial(const HighsLp& lp, const HighsOptions& options) {
       // Loop over rows first
       for (HighsInt iRow = 0; iRow < lp.num_row_; iRow++) {
         if (lp.row_lower_[iRow] - lp.row_upper_[iRow] >
-            2 * options.primal_feasibility_tolerance) {
+            options.primal_feasibility_tolerance) {
           this->addRow(iRow, kIisBoundStatusBoxed);
           break;
         }

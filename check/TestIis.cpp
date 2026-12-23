@@ -696,6 +696,35 @@ TEST_CASE("lp-get-iis-time-limit-deletion", "[iis]") {
   highs.resetThreadScheduler(true);
 }
 
+TEST_CASE("lp-get-iis-just-inconsistent-bounds", "[iis]") {
+  // Bounds are inconsistent by more than the feasibility tolerance, but less
+  // than twice the tolerance
+  for (const bool inconsistent_col : {true, false}) {
+    HighsLp lp;
+    lp.num_col_ = 2;
+    lp.num_row_ = 1;
+    lp.col_cost_ = {0, 0};
+    lp.col_lower_ = {inconsistent_col ? 1 + 1.5e-7 : 0, 0};
+    lp.col_upper_ = {1, 10};
+    lp.row_lower_ = {inconsistent_col ? 1 : 3 + 1.5e-7};
+    lp.row_upper_ = {3};
+    lp.a_matrix_.start_ = {0, 1, 2};
+    lp.a_matrix_.index_ = {0, 0};
+    lp.a_matrix_.value_ = {1, 1};
+    Highs h;
+    h.setOptionValue("output_flag", dev_run);
+    h.setOptionValue("iis_strategy",
+                     kIisStrategyFromLp + kIisStrategyIrreducible);
+    REQUIRE(h.passModel(lp) == HighsStatus::kOk);
+    HighsIis iis;
+    REQUIRE(h.getIis(iis) == HighsStatus::kOk);
+    REQUIRE(iis.valid_);
+    REQUIRE(iis.status_ == kIisModelStatusIrreducible);
+    REQUIRE(iis.col_index_.size() == (inconsistent_col ? 1 : 0));
+    REQUIRE(iis.row_index_.size() == (inconsistent_col ? 0 : 1));
+  }
+}
+
 TEST_CASE("lp-feasibility-relaxation", "[iis]") {
   // Using infeasible MIP from AMPL documentation
   //
